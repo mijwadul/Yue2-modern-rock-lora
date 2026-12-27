@@ -21,9 +21,9 @@ STEM_DIR = os.path.join(OUTPUT_DIR, "stems")
 STARTUP_LORA_AUDIT: list[str] = []
 
 DEFAULT_STYLE = (
-    "organic live band studio recording, human male rock tenor vocal with natural breath and dynamic chest voice, "
-    "minimal vocal processing, live acoustic drum kit with punchy snare and warm cymbals, "
-    "dual tube-amplified distorted rhythm guitars, driving bass, warm analog mix, power metal arrangement"
+    "live band studio recording, human male rock tenor vocal with natural breath and dynamic chest voice, "
+    "high-gain tube-amplified distorted electric guitars, palm-muted heavy metal riffs, "
+    "live acoustic metal drum kit with punchy snare and crisp cymbals, driving bass guitar, raw analog studio mix"
 )
 
 DEFAULT_LYRICS = """[verse]
@@ -36,6 +36,7 @@ Saat aku mencoba"""
 
 _YUE2_PIPE = None
 _YUE2_LOW_VRAM = None
+_YUE2_VAE = None
 _SHEETSAGE_MODEL = None
 
 
@@ -62,9 +63,9 @@ def _get_sheetsage():
     return _SHEETSAGE_MODEL
 
 
-def _get_yue2(low_vram: bool = False):
-    global _YUE2_PIPE, _YUE2_LOW_VRAM
-    if _YUE2_PIPE is not None and _YUE2_LOW_VRAM == low_vram:
+def _get_yue2(low_vram: bool = False, vae_id: str = "Mothersuperior/YuE2-Vae-merge-0.666"):
+    global _YUE2_PIPE, _YUE2_LOW_VRAM, _YUE2_VAE
+    if _YUE2_PIPE is not None and _YUE2_LOW_VRAM == low_vram and _YUE2_VAE == vae_id:
         return _YUE2_PIPE
 
     from yue2 import YuE2Pipeline
@@ -75,6 +76,8 @@ def _get_yue2(low_vram: bool = False):
         sig = inspect.signature(YuE2Pipeline.from_pretrained)
         if "low_vram" in sig.parameters:
             kwargs["low_vram"] = low_vram
+        if "vae" in sig.parameters and vae_id:
+            kwargs["vae"] = vae_id
     except Exception:
         pass
 
@@ -85,6 +88,7 @@ def _get_yue2(low_vram: bool = False):
         except Exception:
             pass
     _YUE2_LOW_VRAM = low_vram
+    _YUE2_VAE = vae_id
     return _YUE2_PIPE
 
 
@@ -189,6 +193,7 @@ def _make_mp3_preview(audio_path: str | None) -> str | None:
 
 def generate_song(
     audio_path,
+    vae_id,
     lora1_choice,
     lora1_strength,
     lora2_choice,
@@ -246,7 +251,7 @@ def generate_song(
                 selected_loras.append((slot_label, path, float(strength)))
 
     progress(0.25, desc="Memuat YuE2Pipeline (native Python)...")
-    pipe = _get_yue2(low_vram=bool(low_vram))
+    pipe = _get_yue2(low_vram=bool(low_vram), vae_id=vae_id)
 
     if selected_loras and getattr(pipe, "_model", None) is None and hasattr(pipe, "_load_model"):
         progress(0.28, desc="Memuat bobot model YuE2 untuk LoRA...")
@@ -284,23 +289,52 @@ def generate_song(
             temperature=temperature,
         )
         if hasattr(pipe, "generation_config") and pipe.generation_config is not None:
+            import dataclasses
+
             gen_cfg = pipe.generation_config
-            if hasattr(gen_cfg, "ode_steps"):
-                gen_cfg.ode_steps = int(steps)
             sem = getattr(gen_cfg, "semantic", None)
+            new_sem = sem
             if sem is not None:
-                if hasattr(sem, "temperature"):
-                    sem.temperature = float(temperature)
-                if hasattr(sem, "max_duration"):
-                    sem.max_duration = int(max_duration)
-                elif hasattr(sem, "duration"):
-                    sem.duration = int(max_duration)
-                elif hasattr(sem, "max_new_tokens"):
-                    sem.max_new_tokens = int(max_duration) * 25
-                elif hasattr(sem, "max_tokens"):
-                    sem.max_tokens = int(max_duration) * 25
-                sem_keys = list(vars(sem).keys()) if hasattr(sem, "__dict__") else [a for a in dir(sem) if not a.startswith("_")]
+                sem_keys = (
+                    [f.name for f in dataclasses.fields(sem)]
+                    if dataclasses.is_dataclass(sem)
+                    else (list(vars(sem).keys()) if hasattr(sem, "__dict__") else [])
+                )
                 logs.append(f"⚙️ semantic fields: {sem_keys[:15]}")
+                sem_updates = {}
+                if "temperature" in sem_keys:
+                    sem_updates["temperature"] = float(temperature)
+                if "max_duration" in sem_keys:
+                    sem_updates["max_duration"] = int(max_duration)
+                elif "duration" in sem_keys:
+                    sem_updates["duration"] = int(max_duration)
+                elif "max_new_tokens" in sem_keys:
+                    sem_updates["max_new_tokens"] = int(max_duration) * 25
+                elif "max_tokens" in sem_keys:
+                    sem_updates["max_tokens"] = int(max_duration) * 25
+
+                if sem_updates:
+                    if dataclasses.is_dataclass(sem):
+                        new_sem = dataclasses.replace(sem, **sem_updates)
+                    else:
+                        for k, v in sem_updates.items():
+                            setattr(sem, k, v)
+
+            cfg_updates = {}
+            if hasattr(gen_cfg, "ode_steps"):
+                cfg_updates["ode_steps"] = int(steps)
+            if new_sem is not sem:
+                cfg_updates["semantic"] = new_sem
+
+            if cfg_updates:
+                try:
+                    if dataclasses.is_dataclass(gen_cfg):
+                        pipe.generation_config = dataclasses.replace(gen_cfg, **cfg_updates)
+                    else:
+                        for k, v in cfg_updates.items():
+                            setattr(gen_cfg, k, v)
+                except Exception as cfg_err:
+                    logs.append(f"⚠️ generation_config read-only ({cfg_err})")
         logs.append(f"⚙️ Pipe kwargs terkirim: {sorted(pipe_kwargs.keys())}")
         song = pipe(**pipe_kwargs)
     except Exception as e:
@@ -422,12 +456,20 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
                 style_tb = gr.Textbox(label="Style Prompt", lines=3, value=DEFAULT_STYLE)
                 lyrics_tb = gr.Textbox(label="Lyrics", lines=8, value=DEFAULT_LYRICS)
             with gr.Column():
+                vae_dd = gr.Dropdown(
+                    label="VAE Decoder",
+                    choices=[
+                        ("Blend 0.666 (Saran Real Audio v9)", "Mothersuperior/YuE2-Vae-merge-0.666"),
+                        ("Standard Official (Paling Bersih)", "m-a-p/YuE2-Vae"),
+                    ],
+                    value="Mothersuperior/YuE2-Vae-merge-0.666",
+                )
                 abc_mode = gr.Radio(label="CoT / ABC Mode", choices=["full", "melody", "off"], value="melody")
                 abc_ov = gr.Textbox(label="ABC Override (Opsional)", lines=3)
                 max_dur = gr.Slider(label="Max Duration (s)", minimum=30, maximum=300, step=10, value=90)
                 steps = gr.Slider(label="Steps", minimum=12, maximum=50, step=1, value=32)
                 cfg = gr.Slider(label="CFG Scale", minimum=1.0, maximum=2.5, step=0.1, value=1.3)
-                temp = gr.Slider(label="Temperature", minimum=0.4, maximum=1.3, step=0.05, value=0.95)
+                temp = gr.Slider(label="Temperature", minimum=0.4, maximum=1.3, step=0.05, value=0.85)
                 with gr.Row():
                     seed = gr.Number(label="Seed", value=77, precision=0)
                     rand_seed = gr.Checkbox(label="Randomize Seed", value=False)
@@ -457,6 +499,7 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
             generate_song,
             inputs=[
                 audio_in,
+                vae_dd,
                 lora1_dd,
                 lora1_sl,
                 lora2_dd,
