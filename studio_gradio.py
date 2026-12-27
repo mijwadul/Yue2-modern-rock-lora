@@ -4,6 +4,7 @@ import os
 import random
 import re
 import socket
+import subprocess
 import time
 import gradio as gr
 
@@ -294,6 +295,12 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
         gr.close_all()
     except Exception:
         pass
+
+    for p in range(7860, 7866):
+        try:
+            subprocess.call(["fuser", "-k", f"{p}/tcp"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
 
     local_loras = scan_loras(LORA_DIR)
     preset_files = {
