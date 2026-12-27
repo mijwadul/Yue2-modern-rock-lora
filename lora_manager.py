@@ -1,8 +1,10 @@
 import os
+import re
 from safetensors import safe_open
 
 
 def scan_loras(lora_dir: str) -> list[str]:
+    """Return sorted relative paths of .safetensors LoRA files in lora_dir."""
     if not os.path.exists(lora_dir):
         return []
     found = []
@@ -14,6 +16,7 @@ def scan_loras(lora_dir: str) -> list[str]:
 
 
 def audit_lora_keys(lora_path: str) -> dict:
+    """Inspect keys inside a LoRA safetensors file."""
     if not os.path.exists(lora_path):
         return {"exists": False, "total": 0, "prefixes": [], "nar_skipped_hint": False, "sample": []}
 
@@ -31,34 +34,167 @@ def audit_lora_keys(lora_path: str) -> dict:
     }
 
 
-def resolve_lora_chain(
-    lora_dir: str,
-    lora1_name: str | None,
-    lora1_model_str: float,
-    lora1_clip_str: float,
-    lora2_name: str | None,
-    lora2_model_str: float,
-    lora2_clip_str: float,
-) -> dict:
-    chain = []
-    warnings = []
+def _collect_torch_modules(root_obj) -> dict[str, object]:
+    """Collect all named PyTorch submodules from a pipeline or nn.Module."""
+    import torch.nn as nn
 
-    for slot, name, m_str, c_str in [
-        ("lora1", lora1_name, float(lora1_model_str), float(lora1_clip_str)),
-        ("lora2", lora2_name, float(lora2_model_str), float(lora2_clip_str)),
-    ]:
-        if not name or name == "None" or (m_str == 0.0 and c_str == 0.0):
+    modules = {}
+    visited = set()
+
+    def _visit(obj, prefix: str = ""):
+        obj_id = id(obj)
+        if obj_id in visited:
+            return
+        visited.add(obj_id)
+
+        if isinstance(obj, nn.Module):
+            for name, mod in obj.named_modules():
+                if hasattr(mod, "weight") and mod.weight is not None:
+                    full_name = f"{prefix}.{name}".strip(".") if prefix else name
+                    modules[full_name] = mod
+            return
+
+        if hasattr(obj, "__dict__"):
+            for attr, val in vars(obj).items():
+                if attr.startswith("_"):
+                    continue
+                if isinstance(val, nn.Module):
+                    _visit(val, f"{prefix}.{attr}".strip(".") if prefix else attr)
+                elif isinstance(val, dict):
+                    for k, v in val.items():
+                        if isinstance(v, nn.Module):
+                            _visit(v, f"{prefix}.{attr}.{k}".strip(".") if prefix else f"{attr}.{k}")
+
+    _visit(root_obj)
+    return modules
+
+
+def _normalize_lora_key(raw_base: str) -> str:
+    """Normalize ComfyUI/Kohya/PEFT LoRA base key for module suffix matching."""
+    cleaned = raw_base
+    for prefix in (
+        "base_model.model.",
+        "diffusion_model.",
+        "model.",
+        "transformer.",
+        "lora_unet_",
+        "lora_te_",
+    ):
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix) :]
+    return cleaned.lstrip(".")
+
+
+def _build_module_lookup(modules: dict[str, object]) -> dict[str, list[tuple[str, object]]]:
+    """Index modules by exact name and normalized underscore/dot variants."""
+    exact = {}
+    for full_name, mod in modules.items():
+        exact[full_name] = mod
+        exact[full_name.replace(".", "_")] = mod
+    return exact
+
+
+def _find_target_module(base_key: str, modules: dict[str, object], lookup: dict[str, object]):
+    norm = _normalize_lora_key(base_key)
+    if norm in lookup:
+        return lookup[norm]
+
+    norm_dots = norm.replace("_", ".")
+    if norm_dots in lookup:
+        return lookup[norm_dots]
+
+    # Suffix match against full module names
+    candidates = [
+        mod
+        for full_name, mod in modules.items()
+        if full_name == norm
+        or full_name.endswith(f".{norm}")
+        or full_name.replace(".", "_") == norm
+        or full_name.replace(".", "_").endswith(f"_{norm}")
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def apply_lora_to_pipeline(pipe, lora_path: str, strength: float = 1.0) -> tuple[list[tuple[object, object]], dict]:
+    """Patch matching PyTorch Linear/Conv modules in pipe with a LoRA safetensors file."""
+    import torch
+
+    if not lora_path or not os.path.exists(lora_path) or float(strength) == 0.0:
+        return [], {"matched": 0, "skipped": 0, "total_pairs": 0}
+
+    tensors = {}
+    with safe_open(lora_path, framework="pt", device="cpu") as f:
+        for k in f.keys():
+            tensors[k] = f.get_tensor(k)
+
+    pairs: dict[str, dict[str, object]] = {}
+    for key, tensor in tensors.items():
+        m = re.match(r"^(.*)\.(lora_down|lora_up|lora_A|lora_B|alpha)(?:\.weight)?$", key)
+        if not m:
             continue
-        path = os.path.join(lora_dir, name)
-        audit = audit_lora_keys(path)
-        chain.append({"slot": slot, "name": name, "path": path, "model": m_str, "clip": c_str, "audit": audit})
-        if not audit["exists"]:
-            warnings.append(f"⚠️ {slot}: file '{name}' tidak ditemukan.")
-        elif audit["nar_skipped_hint"]:
-            warnings.append(f"⚠️ {slot} ({name}): terdeteksi key NAR/VAE rawan 'lora key not loaded' di ComfyUI.")
+        base, kind = m.group(1), m.group(2)
+        entry = pairs.setdefault(base, {})
+        if kind in ("lora_down", "lora_A"):
+            entry["down"] = tensor
+        elif kind in ("lora_up", "lora_B"):
+            entry["up"] = tensor
+        elif kind == "alpha":
+            entry["alpha"] = float(tensor.item()) if tensor.numel() == 1 else float(tensor.mean().item())
 
-    total_model = sum(item["model"] for item in chain)
-    if total_model > 1.05:
-        warnings.append(f"⚠️ Total bobot MODEL={total_model:.2f} (>1.05), rawan muddy/clipping.")
+    modules = _collect_torch_modules(pipe)
+    lookup = _build_module_lookup(modules)
 
-    return {"chain": chain, "warnings": warnings}
+    patches = []
+    matched = 0
+    skipped = 0
+
+    with torch.no_grad():
+        for base_key, pair in pairs.items():
+            if "down" not in pair or "up" not in pair:
+                skipped += 1
+                continue
+
+            mod = _find_target_module(base_key, modules, lookup)
+            if mod is None or not hasattr(mod, "weight") or mod.weight is None:
+                skipped += 1
+                continue
+
+            down = pair["down"]
+            up = pair["up"]
+            rank = down.shape[0]
+            alpha = pair.get("alpha", float(rank))
+            scale = (alpha / max(1, rank)) * float(strength)
+
+            w = mod.weight.data
+            down_t = down.to(device=w.device, dtype=torch.float32)
+            up_t = up.to(device=w.device, dtype=torch.float32)
+
+            if down_t.ndim == 2 and up_t.ndim == 2:
+                delta = (up_t @ down_t) * scale
+            elif down_t.ndim == 4 and up_t.ndim == 4:
+                delta = torch.einsum("oi...,ij...->oj...", up_t, down_t) * scale
+            else:
+                delta = torch.matmul(up_t.reshape(up_t.shape[0], -1), down_t.reshape(down_t.shape[0], -1)) * scale
+
+            if delta.shape != w.shape:
+                skipped += 1
+                continue
+
+            delta_cast = delta.to(dtype=w.dtype)
+            w.add_(delta_cast)
+            patches.append((mod, delta_cast))
+            matched += 1
+
+    return patches, {"matched": matched, "skipped": skipped, "total_pairs": len(pairs)}
+
+
+def restore_lora_patches(patches: list[tuple[object, object]]) -> None:
+    """Revert previously applied LoRA weight deltas in-place."""
+    import torch
+
+    if not patches:
+        return
+    with torch.no_grad():
+        for mod, delta in patches:
+            if hasattr(mod, "weight") and mod.weight is not None:
+                mod.weight.data.sub_(delta.to(device=mod.weight.device, dtype=mod.weight.dtype))

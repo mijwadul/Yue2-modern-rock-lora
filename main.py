@@ -1,7 +1,7 @@
-import os
-import sys
 import argparse
+import os
 import subprocess
+import sys
 from tqdm.auto import tqdm
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -12,9 +12,33 @@ if REPO_DIR not in sys.path:
 def install_requirements(req_path: str, quiet: bool = True) -> None:
     if not os.path.exists(req_path):
         return
-    cmd = [sys.executable, "-m", "pip", "install", "-r", req_path]
+    cmd = [sys.executable, "-m", "pip", "install"]
     if quiet:
-        cmd.insert(4, "-q")
+        cmd.append("-q")
+    cmd.extend(["-r", req_path])
+    subprocess.run(cmd, check=True)
+
+
+def install_yue2_wheel(models_dir: str, hf_token: str | None = None, quiet: bool = True) -> None:
+    try:
+        import yue2  # noqa: F401
+        return
+    except ImportError:
+        pass
+
+    import downloader
+
+    downloaded = downloader.download_bundle(
+        models_dir=models_dir,
+        selected_keys=["yue2_wheel"],
+        hf_token=hf_token,
+        cell_bar=False,
+    )
+    wheel_path = downloaded["yue2_wheel"]
+    cmd = [sys.executable, "-m", "pip", "install"]
+    if quiet:
+        cmd.append("-q")
+    cmd.append(wheel_path)
     subprocess.run(cmd, check=True)
 
 
@@ -32,38 +56,43 @@ def run_lora_audit(lora_dir: str) -> list[str]:
     for rel_name in files:
         full_path = os.path.join(lora_dir, rel_name)
         info = lora_manager.audit_lora_keys(full_path)
-        flag = " [NAR/VAE rawan skip]" if info.get("nar_skipped_hint") else ""
+        flag = " [NAR/VAE keys]" if info.get("nar_skipped_hint") else ""
         notes.append(f"• {rel_name}: {info.get('total', 0)} keys, prefix={info.get('prefixes')}{flag}")
     return notes
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="YuE2 Studio Runner")
-    parser.add_argument("--comfy-dir", default="/content/ComfyUI")
+    import downloader
+
+    parser = argparse.ArgumentParser(description="YuE2 Studio Native Python Runner")
+    parser.add_argument("--models-dir", default=downloader.DEFAULT_MODELS_DIR)
     parser.add_argument(
         "--assets",
         nargs="*",
-        default=["lora_v9", "lora_v4"],
-        help="Key asset di downloader.DEFAULT_ASSETS (mis. ckpt encoder lora_v9 lora_v4)",
+        default=["yue2_wheel", "yue2", "sheetsage2", "lora_v9", "lora_v4"],
+        help="Key asset di downloader.DEFAULT_ASSETS (yue2_wheel, yue2, sheetsage2, lora_v9, lora_v4)",
     )
     parser.add_argument("--hf-token", default="")
     parser.add_argument("--skip-pip", action="store_true")
     parser.add_argument("--skip-download", action="store_true")
     parser.add_argument("--skip-lora-audit", action="store_true")
     parser.add_argument("--quiet-pip", action="store_true")
+    parser.add_argument("--no-share", action="store_true")
+    parser.add_argument("--non-blocking", action="store_true")
     args = parser.parse_args()
 
-    lora_dir = os.path.join(args.comfy_dir, "models", "loras")
+    lora_dir = os.path.join(args.models_dir, "loras")
+    output_dir = "/content/outputs" if os.path.exists("/content") else os.path.abspath("./outputs")
     audit_notes = []
 
     phases = [
         ("Install dependencies", not args.skip_pip),
-        ("Download model & LoRA", not args.skip_download),
+        ("Download YuE2 & LoRA", not args.skip_download),
         ("Audit LoRA keys", not args.skip_lora_audit),
         ("Launch Gradio Studio", True),
     ]
 
-    bar = tqdm(phases, desc="YuE2 Pipeline", unit="stage")
+    bar = tqdm(phases, desc="YuE2 Native Pipeline", unit="stage")
     for label, enabled in bar:
         bar.set_postfix_str(label)
         if not enabled:
@@ -71,16 +100,21 @@ def main() -> None:
 
         if label == "Install dependencies":
             install_requirements(os.path.join(REPO_DIR, "requirements.txt"), quiet=args.quiet_pip)
-
-        elif label == "Download model & LoRA":
-            import downloader
-
-            downloader.download_bundle(
-                comfy_dir=args.comfy_dir,
-                selected_keys=args.assets,
+            install_yue2_wheel(
+                models_dir=args.models_dir,
                 hf_token=args.hf_token or None,
-                cell_bar=True,
+                quiet=args.quiet_pip,
             )
+
+        elif label == "Download YuE2 & LoRA":
+            download_keys = [k for k in args.assets if k != "yue2_wheel"]
+            if download_keys:
+                downloader.download_bundle(
+                    models_dir=args.models_dir,
+                    selected_keys=download_keys,
+                    hf_token=args.hf_token or None,
+                    cell_bar=True,
+                )
 
         elif label == "Audit LoRA keys":
             audit_notes = run_lora_audit(lora_dir)
@@ -90,15 +124,17 @@ def main() -> None:
         elif label == "Launch Gradio Studio":
             import studio_gradio
 
-            studio_gradio.COMFY_DIR = args.comfy_dir
-            studio_gradio.CKPT_DIR = f"{args.comfy_dir}/models/checkpoints"
+            studio_gradio.MODELS_DIR = args.models_dir
+            studio_gradio.YUE2_DIR = os.path.join(args.models_dir, "YuE2-3B")
+            studio_gradio.SHEETSAGE_DIR = os.path.join(args.models_dir, "SheetSage2")
             studio_gradio.LORA_DIR = lora_dir
-            studio_gradio.ENC_DIR = f"{args.comfy_dir}/models/audio_encoders"
-            studio_gradio.INPUT_DIR = f"{args.comfy_dir}/input"
-            studio_gradio.OUTPUT_DIR = f"{args.comfy_dir}/output"
-            studio_gradio.STEM_DIR = f"{args.comfy_dir}/output/stems"
+            studio_gradio.OUTPUT_DIR = output_dir
+            studio_gradio.STEM_DIR = os.path.join(output_dir, "stems")
             studio_gradio.STARTUP_LORA_AUDIT = audit_notes
-            studio_gradio.launch_ui()
+            studio_gradio.launch_ui(
+                share=not args.no_share,
+                prevent_thread_lock=args.non_blocking,
+            )
 
     bar.close()
 

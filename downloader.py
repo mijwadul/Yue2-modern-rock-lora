@@ -1,28 +1,39 @@
 import os
 import shutil
-from huggingface_hub import hf_hub_download, HfApi
+from huggingface_hub import HfApi, hf_hub_download, snapshot_download
 from tqdm.auto import tqdm
 
+DEFAULT_MODELS_DIR = "/content/models" if os.path.exists("/content") else os.path.abspath("./models")
+DEFAULT_CACHE_DIR = "/content/hf_cache_yue2" if os.path.exists("/content") else os.path.abspath("./hf_cache_yue2")
+
 DEFAULT_ASSETS = {
-    "ckpt": {
-        "repo_id": "Mothersuperior/yue2-3b-bf16",  # sesuaikan jika pakai mirror/repo lokal
-        "filename": "yue2_3b_bf16.safetensors",
-        "subdir": "models/checkpoints",
+    "yue2_wheel": {
+        "repo_id": "m-a-p/YuE2-3B",
+        "filename": "yue2_infer-0.1.5-py3-none-any.whl",
+        "type": "file",
+        "subdir": "wheels",
     },
-    "encoder": {
-        "repo_id": "Mothersuperior/sheetsage2-bf16",  # sesuaikan jika pakai repo lokal
-        "filename": "sheetsage2_bf16.safetensors",
-        "subdir": "models/audio_encoders",
+    "yue2": {
+        "repo_id": "m-a-p/YuE2-3B",
+        "type": "snapshot",
+        "subdir": "YuE2-3B",
+    },
+    "sheetsage2": {
+        "repo_id": "m-a-p/SheetSage2",
+        "type": "snapshot",
+        "subdir": "SheetSage2",
     },
     "lora_v9": {
         "repo_id": "Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4",
         "filename": "nar_lora_joint_v9_comfyui.safetensors",
-        "subdir": "models/loras",
+        "type": "file",
+        "subdir": "loras",
     },
     "lora_v4": {
         "repo_id": "Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4",
         "filename": "nar_lora_joint_v4_comfyui.safetensors",
-        "subdir": "models/loras",
+        "type": "file",
+        "subdir": "loras",
     },
 }
 
@@ -31,10 +42,11 @@ def download_asset(
     repo_id: str,
     filename: str,
     target_dir: str,
-    cache_dir: str = "/content/hf_cache_yue2",
+    cache_dir: str = DEFAULT_CACHE_DIR,
     local_name: str | None = None,
     on_progress=None,
 ) -> str:
+    """Download a single file from Hugging Face Hub and link/copy it into target_dir."""
     os.makedirs(target_dir, exist_ok=True)
     os.makedirs(cache_dir, exist_ok=True)
     dst_name = local_name or os.path.basename(filename)
@@ -67,17 +79,40 @@ def download_asset(
     return dst_path
 
 
+def download_snapshot(
+    repo_id: str,
+    target_dir: str,
+    hf_token: str | None = None,
+    on_progress=None,
+) -> str:
+    """Download a full Hugging Face model repository snapshot into target_dir."""
+    os.makedirs(target_dir, exist_ok=True)
+    if on_progress:
+        on_progress(0.2, f"Mengunduh repo {repo_id}...")
+
+    path = snapshot_download(
+        repo_id=repo_id,
+        local_dir=target_dir,
+        token=hf_token or os.environ.get("HF_TOKEN"),
+    )
+
+    if on_progress:
+        on_progress(1.0, f"Selesai: {repo_id}")
+    return path
+
+
 def download_bundle(
-    comfy_dir: str = "/content/ComfyUI",
+    models_dir: str = DEFAULT_MODELS_DIR,
     selected_keys: list[str] | None = None,
     hf_token: str | None = None,
     cell_bar: bool = True,
     on_step=None,
 ) -> dict[str, str]:
+    """Download selected YuE2, SheetSage2, wheel, and LoRA assets."""
     if hf_token:
         os.environ["HF_TOKEN"] = hf_token
 
-    keys = selected_keys or ["lora_v9"]
+    keys = selected_keys or ["yue2_wheel", "yue2", "sheetsage2", "lora_v9", "lora_v4"]
     results = {}
     api = HfApi(token=hf_token or os.environ.get("HF_TOKEN"))
 
@@ -85,10 +120,27 @@ def download_bundle(
     total = max(1, len(keys))
 
     for idx, key in enumerate(iterator, start=1):
-        spec = DEFAULT_ASSETS[key]
-        target_dir = os.path.join(comfy_dir, spec["subdir"])
-        dst_path = os.path.join(target_dir, os.path.basename(spec["filename"]))
+        if key not in DEFAULT_ASSETS:
+            raise KeyError(f"Asset key '{key}' tidak dikenal. Pilihan: {list(DEFAULT_ASSETS.keys())}")
 
+        spec = DEFAULT_ASSETS[key]
+        target_dir = os.path.join(models_dir, spec["subdir"])
+
+        if spec.get("type") == "snapshot":
+            iterator.set_postfix_str(f"repo:{spec['repo_id']}")
+            if on_step:
+                on_step((idx - 0.5) / total, f"Downloading {spec['repo_id']}...")
+            path = download_snapshot(
+                repo_id=spec["repo_id"],
+                target_dir=target_dir,
+                hf_token=hf_token,
+            )
+            results[key] = path
+            if on_step:
+                on_step(idx / total, f"Selesai: {spec['repo_id']}")
+            continue
+
+        dst_path = os.path.join(target_dir, os.path.basename(spec["filename"]))
         if os.path.exists(dst_path) and os.path.getsize(dst_path) > 0:
             results[key] = dst_path
             iterator.set_postfix_str(f"cache:{os.path.basename(dst_path)}")
@@ -96,13 +148,12 @@ def download_bundle(
                 on_step(idx / total, f"Cache siap: {os.path.basename(dst_path)}")
             continue
 
-        # Cari file yang cocok jika repo punya beberapa varian
         filename = spec["filename"]
         try:
             files = api.list_repo_files(repo_id=spec["repo_id"])
             if filename not in files:
-                stem = filename.replace(".safetensors", "")
-                cand = next((f for f in files if stem in f and f.endswith(".safetensors")), None)
+                stem = filename.replace(".safetensors", "").replace(".whl", "")
+                cand = next((f for f in files if stem in f), None)
                 if cand:
                     filename = cand
         except Exception:
