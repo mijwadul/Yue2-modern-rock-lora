@@ -69,8 +69,8 @@ def main() -> None:
     parser.add_argument(
         "--assets",
         nargs="*",
-        default=["yue2_wheel", "yue2", "sheetsage2", "lora_v9", "lora_v4"],
-        help="Key asset di downloader.DEFAULT_ASSETS (yue2_wheel, yue2, sheetsage2, lora_v9, lora_v4)",
+        default=["yue2_wheel", "yue2", "sheetsage2", "lora_metal", "lora_v9"],
+        help="Key asset di downloader.DEFAULT_ASSETS (yue2_wheel, yue2, sheetsage2, lora_metal, lora_v9)",
     )
     parser.add_argument("--hf-token", default="")
     parser.add_argument("--skip-pip", action="store_true")

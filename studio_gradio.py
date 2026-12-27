@@ -144,8 +144,10 @@ def _build_pipe_kwargs(
 
 def generate_and_split(
     audio_path,
-    lora_choice,
-    lora_strength,
+    lora1_choice,
+    lora1_strength,
+    lora2_choice,
+    lora2_strength,
     lyrics,
     style,
     abc_mode,
@@ -183,19 +185,26 @@ def generate_and_split(
         except Exception as e:
             logs.append(f"⚠️ SheetSage2 gagal ({e}), lanjut tanpa ABC referensi.")
 
-    lora_path = None
-    if lora_choice != "None" and float(lora_strength) > 0:
-        lora_path = _resolve_lora_path(lora_choice, progress)
+    selected_loras = []
+    for slot_label, choice, strength in (
+        ("LoRA 1 (Music)", lora1_choice, lora1_strength),
+        ("LoRA 2 (Sound)", lora2_choice, lora2_strength),
+    ):
+        if choice != "None" and float(strength) > 0:
+            path = _resolve_lora_path(choice, progress)
+            if path:
+                selected_loras.append((slot_label, path, float(strength)))
 
     progress(0.25, desc="Memuat YuE2Pipeline (native Python)...")
     pipe = _get_yue2(low_vram=bool(low_vram))
 
     patches = []
-    if lora_path and float(lora_strength) > 0:
-        progress(0.32, desc=f"Memasang LoRA {os.path.basename(lora_path)}...")
-        patches, lora_info = apply_lora_to_pipeline(pipe, lora_path, float(lora_strength))
+    for slot_label, lora_path, strength in selected_loras:
+        progress(0.32, desc=f"Memasang {slot_label}: {os.path.basename(lora_path)}...")
+        slot_patches, lora_info = apply_lora_to_pipeline(pipe, lora_path, strength)
+        patches.extend(slot_patches)
         logs.append(
-            f"LoRA: {os.path.basename(lora_path)} (strength={lora_strength}, "
+            f"{slot_label}: {os.path.basename(lora_path)} (strength={strength}, "
             f"matched={lora_info['matched']}/{lora_info['total_pairs']}, skipped={lora_info['skipped']})"
         )
 
@@ -220,12 +229,11 @@ def generate_and_split(
         )
         song = pipe(**pipe_kwargs)
     except Exception as e:
-        restore_lora_patches(patches)
         logs.append(f"❌ Inferensi gagal: {e}")
         yield None, abc_text, "\n".join(logs), [], None
         return
     finally:
-        restore_lora_patches(patches)
+        restore_lora_patches(list(reversed(patches)))
 
     logs.append(f"✅ Render selesai ({round(time.time() - t0, 1)}s) | Seed: {active_seed}")
 
@@ -271,15 +279,25 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
         pass
 
     local_loras = scan_loras(LORA_DIR)
-    lora_choices = ["None", "lora_v9", "lora_v4"] + [l for l in local_loras if l not in ("nar_lora_joint_v9_comfyui.safetensors", "nar_lora_joint_v4_comfyui.safetensors")]
+    preset_files = {
+        "metal_v2_distilled_rank8_comfyui.safetensors",
+        "nar_lora_joint_v9_comfyui.safetensors",
+    }
+    extra_loras = [l for l in local_loras if os.path.basename(l) not in preset_files]
+    lora1_choices = ["None", "lora_metal"] + extra_loras
+    lora2_choices = ["None", "lora_v9"] + extra_loras
 
     with gr.Blocks(title="YuE2 Studio (Native Python)") as demo:
-        gr.Markdown("## 🎸 YuE2 Studio (Native Python + SheetSage2 + LoRA + Auto Stems)")
+        gr.Markdown("## 🎸 YuE2 Studio (Native Python + SheetSage2 + Dual LoRA + Auto Stems)")
         with gr.Row():
             with gr.Column():
                 audio_in = gr.Audio(label="Audio Referensi (Opsional untuk Cover)", type="filepath")
-                lora_dd = gr.Dropdown(label="LoRA Preset / Lokal", choices=lora_choices, value="lora_v9")
-                lora_sl = gr.Slider(label="LoRA Strength", minimum=0.0, maximum=1.2, step=0.05, value=0.65)
+                with gr.Row():
+                    lora1_dd = gr.Dropdown(label="LoRA 1 (Music / Genre)", choices=lora1_choices, value="lora_metal")
+                    lora1_sl = gr.Slider(label="LoRA 1 Strength", minimum=0.0, maximum=1.5, step=0.05, value=1.0)
+                with gr.Row():
+                    lora2_dd = gr.Dropdown(label="LoRA 2 (Sound / Real Audio)", choices=lora2_choices, value="lora_v9")
+                    lora2_sl = gr.Slider(label="LoRA 2 Strength", minimum=0.0, maximum=1.5, step=0.05, value=1.0)
                 style_tb = gr.Textbox(label="Style Prompt", lines=3, value=DEFAULT_STYLE)
                 lyrics_tb = gr.Textbox(label="Lyrics", lines=8, value=DEFAULT_LYRICS)
             with gr.Column():
@@ -310,8 +328,10 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
             generate_and_split,
             inputs=[
                 audio_in,
-                lora_dd,
-                lora_sl,
+                lora1_dd,
+                lora1_sl,
+                lora2_dd,
+                lora2_sl,
                 lyrics_tb,
                 style_tb,
                 abc_mode,

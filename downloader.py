@@ -23,15 +23,15 @@ DEFAULT_ASSETS = {
         "type": "snapshot",
         "subdir": "SheetSage2",
     },
-    "lora_v9": {
-        "repo_id": "Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4",
-        "filename": "nar_lora_joint_v9_comfyui.safetensors",
+    "lora_metal": {
+        "repo_id": "ntc-ai/yue2-particle-sliders",
+        "filename": "yue2-distilled-sliders-v2/metal_v2_distilled_rank8_comfyui.safetensors",
         "type": "file",
         "subdir": "loras",
     },
-    "lora_v4": {
+    "lora_v9": {
         "repo_id": "Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4",
-        "filename": "nar_lora_joint_v4_comfyui.safetensors",
+        "filename": "nar_lora_joint_v9_comfyui.safetensors",
         "type": "file",
         "subdir": "loras",
     },
@@ -112,7 +112,7 @@ def download_bundle(
     if hf_token:
         os.environ["HF_TOKEN"] = hf_token
 
-    keys = selected_keys or ["yue2_wheel", "yue2", "sheetsage2", "lora_v9", "lora_v4"]
+    keys = selected_keys or ["yue2_wheel", "yue2", "sheetsage2", "lora_metal", "lora_v9"]
     results = {}
     api = HfApi(token=hf_token or os.environ.get("HF_TOKEN"))
 
