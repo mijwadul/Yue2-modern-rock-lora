@@ -204,7 +204,8 @@ def apply_lora_to_pipeline(pipe, lora_path: str, strength: float = 1.0) -> tuple
     if matched == 0:
         lora_sample = [_normalize_lora_key(k) for k in list(pairs.keys())[:3]]
         mod_sample = list(modules.keys())[:5]
-        debug_sample = f"modules={len(modules)} sample_mods={mod_sample} sample_lora={lora_sample}"
+        pipe_attrs = [a for a in dir(pipe) if not a.startswith("__")][:20]
+        debug_sample = f"modules={len(modules)} pipe_attrs={pipe_attrs} sample_mods={mod_sample} sample_lora={lora_sample}"
 
     return patches, {"matched": matched, "skipped": skipped, "total_pairs": len(pairs), "debug_sample": debug_sample}
 
