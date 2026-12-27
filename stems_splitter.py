@@ -4,7 +4,7 @@ import subprocess
 
 
 def ensure_engine(engine: str) -> None:
-    if engine == "htdemucs_ft":
+    if engine in ("htdemucs_ft", "htdemucs_6s"):
         try:
             import demucs  # noqa: F401
         except Exception:
@@ -25,8 +25,8 @@ def split_stems(audio_path: str, out_dir: str, run_tag: str, engine: str = "htde
     os.makedirs(run_dir, exist_ok=True)
     stem_files = []
 
-    if engine == "htdemucs_ft":
-        cmd = ["python", "-m", "demucs", "-n", "htdemucs_ft", "--out", run_dir, audio_path]
+    if engine in ("htdemucs_ft", "htdemucs_6s"):
+        cmd = ["python", "-m", "demucs", "-n", engine, "--out", run_dir, audio_path]
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(res.stderr[-400:])

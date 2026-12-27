@@ -167,7 +167,7 @@ def _build_pipe_kwargs(
     return {k: v for k, v in candidates.items() if k in allowed}
 
 
-def generate_and_split(
+def generate_song(
     audio_path,
     lora1_choice,
     lora1_strength,
@@ -184,7 +184,6 @@ def generate_and_split(
     seed,
     randomize_seed,
     low_vram,
-    stem_engine,
     progress=gr.Progress(track_tqdm=True),
 ):
     import torch
@@ -257,19 +256,19 @@ def generate_and_split(
         song = pipe(**pipe_kwargs)
     except Exception as e:
         logs.append(f"❌ Inferensi gagal: {e}")
-        yield None, abc_text, "\n".join(logs), [], None
+        yield None, abc_text, "\n".join(logs)
         return
     finally:
         restore_lora_patches(list(reversed(patches)))
 
     logs.append(f"✅ Render selesai ({round(time.time() - t0, 1)}s) | Seed: {active_seed}")
 
-    progress(0.8, desc="Menyimpan hasil audio & skor...")
+    progress(0.85, desc="Menyimpan hasil audio & skor...")
     if hasattr(song, "save_artifacts"):
         song.save_artifacts(run_dir)
 
     out_audio = None
-    for ext in ("flac", "wav", "mp3"):
+    for ext in ("wav", "mp3", "flac"):
         matches = glob.glob(os.path.join(run_dir, "**", f"*.{ext}"), recursive=True)
         if matches:
             out_audio = matches[0]
@@ -280,14 +279,28 @@ def generate_and_split(
         with open(score_path, "r", encoding="utf-8", errors="replace") as f:
             abc_text = f.read()
 
-    stems, stem_zip = [], None
-    if out_audio and stem_engine != "none":
-        progress(0.88, desc=f"Splitting stems ({stem_engine})...")
-        stems, stem_zip = split_stems(out_audio, STEM_DIR, run_tag, stem_engine)
-        logs.append(f"✅ Stems: {len(stems)} file")
-
     progress(1.0, desc="Selesai!")
-    yield out_audio, abc_text, "\n".join(logs), stems, stem_zip
+    yield out_audio, abc_text, "\n".join(logs)
+
+
+def run_stem_split(audio_path, stem_engine, current_log="", progress=gr.Progress(track_tqdm=True)):
+    """Optional post-generation stem splitting triggered separately from the UI."""
+    logs = [current_log] if current_log else []
+    if not audio_path or not os.path.exists(audio_path):
+        logs.append("⚠️ Generate lagu terlebih dahulu sebelum memisahkan stem.")
+        return [], None, "\n".join(logs)
+
+    progress(0.15, desc=f"Memisahkan stem ({stem_engine})...")
+    tag = f"stems_{int(time.time())}"
+    try:
+        stems, stem_zip = split_stems(audio_path, STEM_DIR, tag, stem_engine)
+        logs.append(f"✅ Stem split selesai ({stem_engine}): {len(stems)} file")
+    except Exception as e:
+        logs.append(f"❌ Stem split gagal: {e}")
+        return [], None, "\n".join(logs)
+
+    progress(1.0, desc="Stem siap!")
+    return stems, stem_zip, "\n".join(logs)
 
 
 def find_free_port(start: int = 7860, end: int = 7900):
@@ -344,21 +357,25 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
                     seed = gr.Number(label="Seed", value=77, precision=0)
                     rand_seed = gr.Checkbox(label="Randomize Seed", value=False)
                     low_vram = gr.Checkbox(label="Low VRAM", value=True)
-                stem_dd = gr.Dropdown(
-                    label="Auto Stem Split",
-                    choices=["htdemucs_ft", "audio_separator_vocals", "none"],
-                    value="htdemucs_ft",
-                )
-                btn = gr.Button("🚀 Generate (Native Python) + Stem Split", variant="primary")
+                btn = gr.Button("🚀 Generate Song (Native Python)", variant="primary")
 
-        audio_out = gr.Audio(label="Hasil Audio", type="filepath")
-        stems_out = gr.File(label="Stem Files", file_count="multiple")
-        zip_out = gr.File(label="Paket ZIP Stems")
+        audio_out = gr.Audio(label="Hasil Audio (1 File Utuh)", type="filepath")
         abc_out = gr.Textbox(label="ABC Output", lines=5)
         log_out = gr.Textbox(label="Status / Log", lines=8)
 
+        gr.Markdown("### 🎛️ Pemisahan Stem (Opsional — Jalankan Setelah Generate)")
+        with gr.Row():
+            stem_dd = gr.Dropdown(
+                label="Stem Split Engine",
+                choices=["htdemucs_6s", "htdemucs_ft", "audio_separator_vocals"],
+                value="htdemucs_6s",
+            )
+            stem_btn = gr.Button("🎛️ Split Stems (Hingga 6 Stem)")
+        stems_out = gr.File(label="Stem Files", file_count="multiple")
+        zip_out = gr.File(label="Paket ZIP Stems")
+
         btn.click(
-            generate_and_split,
+            generate_song,
             inputs=[
                 audio_in,
                 lora1_dd,
@@ -376,9 +393,14 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
                 seed,
                 rand_seed,
                 low_vram,
-                stem_dd,
             ],
-            outputs=[audio_out, abc_out, log_out, stems_out, zip_out],
+            outputs=[audio_out, abc_out, log_out],
+        )
+
+        stem_btn.click(
+            run_stem_split,
+            inputs=[audio_out, stem_dd, log_out],
+            outputs=[stems_out, zip_out, log_out],
         )
 
     demo.launch(
