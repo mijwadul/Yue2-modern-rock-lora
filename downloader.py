@@ -35,6 +35,20 @@ DEFAULT_ASSETS = {
         "type": "file",
         "subdir": "loras",
     },
+    "industrial_ar": {
+        "repo_id": "monsterovich/yue2-industrial-rock-lora",
+        "filename": "adapter-ar-179/adapter_model.safetensors",
+        "local_name": "industrial_rock_ar_179.safetensors",
+        "type": "file",
+        "subdir": "loras",
+    },
+    "industrial_nar": {
+        "repo_id": "monsterovich/yue2-industrial-rock-lora",
+        "filename": "adapter-nar-179-v2/adapter_model.safetensors",
+        "local_name": "industrial_rock_nar_179_v2.safetensors",
+        "type": "file",
+        "subdir": "loras",
+    },
 }
 
 
@@ -112,7 +126,7 @@ def download_bundle(
     if hf_token:
         os.environ["HF_TOKEN"] = hf_token
 
-    keys = selected_keys or ["yue2_wheel", "yue2", "sheetsage2", "lora_metal", "lora_v9"]
+    keys = selected_keys or ["yue2_wheel", "yue2", "sheetsage2", "lora_metal", "lora_v9", "industrial_ar", "industrial_nar"]
     results = {}
     api = HfApi(token=hf_token or os.environ.get("HF_TOKEN"))
 
@@ -140,21 +154,30 @@ def download_bundle(
                 on_step(idx / total, f"Selesai: {spec['repo_id']}")
             continue
 
-        dst_path = os.path.join(target_dir, os.path.basename(spec["filename"]))
+        local_name = spec.get("local_name") or os.path.basename(spec["filename"])
+        dst_path = os.path.join(target_dir, local_name)
         if os.path.exists(dst_path) and os.path.getsize(dst_path) > 0:
             results[key] = dst_path
-            iterator.set_postfix_str(f"cache:{os.path.basename(dst_path)}")
+            iterator.set_postfix_str(f"cache:{local_name}")
             if on_step:
-                on_step(idx / total, f"Cache siap: {os.path.basename(dst_path)}")
+                on_step(idx / total, f"Cache siap: {local_name}")
             continue
 
         filename = spec["filename"]
         try:
             files = api.list_repo_files(repo_id=spec["repo_id"])
             if filename not in files:
+                folder_prefix = os.path.dirname(filename)
                 base_name = os.path.basename(filename)
                 stem = base_name.replace(".safetensors", "").replace(".whl", "")
-                cand = next((f for f in files if os.path.basename(f) == base_name), None)
+                cand = None
+                if folder_prefix:
+                    cand = next(
+                        (f for f in files if f.startswith(folder_prefix + "/") and f.endswith(".safetensors")),
+                        None,
+                    )
+                if not cand:
+                    cand = next((f for f in files if os.path.basename(f) == base_name), None)
                 if not cand:
                     cand = next((f for f in files if stem in f), None)
                 if not cand and "metal" in stem:
@@ -175,7 +198,7 @@ def download_bundle(
             repo_id=spec["repo_id"],
             filename=filename,
             target_dir=target_dir,
-            local_name=os.path.basename(spec["filename"]),
+            local_name=local_name,
         )
         results[key] = path
         if on_step:

@@ -96,14 +96,17 @@ def _resolve_lora_path(lora_choice: str, progress) -> str | None:
     if not lora_choice or lora_choice == "None":
         return None
     if lora_choice in DEFAULT_ASSETS:
+        from downloader import download_bundle
+
         spec = DEFAULT_ASSETS[lora_choice]
-        progress(0.12, desc=f"Memeriksa/mengunduh {spec['filename']}...")
-        return download_asset(
-            repo_id=spec["repo_id"],
-            filename=spec["filename"],
-            target_dir=LORA_DIR,
-            on_progress=lambda p, msg: progress(0.12 + 0.1 * p, desc=msg),
+        local_name = spec.get("local_name") or os.path.basename(spec["filename"])
+        progress(0.12, desc=f"Memeriksa/mengunduh {local_name}...")
+        res = download_bundle(
+            models_dir=MODELS_DIR,
+            selected_keys=[lora_choice],
+            cell_bar=False,
         )
+        return res.get(lora_choice)
     candidate = os.path.join(LORA_DIR, lora_choice)
     return candidate if os.path.exists(candidate) else None
 
@@ -436,10 +439,12 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
     preset_files = {
         "metal_v2_distilled_rank8_comfyui.safetensors",
         "nar_lora_joint_v9_comfyui.safetensors",
+        "industrial_rock_ar_179.safetensors",
+        "industrial_rock_nar_179_v2.safetensors",
     }
     extra_loras = [l for l in local_loras if os.path.basename(l) not in preset_files]
-    lora1_choices = ["None", "lora_metal"] + extra_loras
-    lora2_choices = ["None", "lora_v9"] + extra_loras
+    lora1_choices = ["None", "lora_metal", "industrial_ar"] + extra_loras
+    lora2_choices = ["None", "lora_v9", "industrial_nar"] + extra_loras
 
     with gr.Blocks(title="YuE2 Studio (Native Python)") as demo:
         gr.Markdown("## 🎸 YuE2 Studio (Native Python + SheetSage2 + Dual LoRA + Auto Stems)")
@@ -448,10 +453,10 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
                 audio_in = gr.Audio(label="Audio Referensi (Opsional untuk Cover)", type="filepath")
                 audio_status = gr.Markdown("ℹ️ Belum ada audio referensi (opsional).")
                 with gr.Row():
-                    lora1_dd = gr.Dropdown(label="LoRA 1 (Music / Genre)", choices=lora1_choices, value="lora_metal")
-                    lora1_sl = gr.Slider(label="LoRA 1 Strength", minimum=0.0, maximum=1.5, step=0.05, value=1.0)
+                    lora1_dd = gr.Dropdown(label="LoRA 1 (Music / AR)", choices=lora1_choices, value="lora_metal")
+                    lora1_sl = gr.Slider(label="LoRA 1 Strength", minimum=0.0, maximum=1.5, step=0.05, value=0.75)
                 with gr.Row():
-                    lora2_dd = gr.Dropdown(label="LoRA 2 (Sound / Real Audio)", choices=lora2_choices, value="lora_v9")
+                    lora2_dd = gr.Dropdown(label="LoRA 2 (Sound / NAR)", choices=lora2_choices, value="lora_v9")
                     lora2_sl = gr.Slider(label="LoRA 2 Strength", minimum=0.0, maximum=1.5, step=0.05, value=1.0)
                 style_tb = gr.Textbox(label="Style Prompt", lines=3, value=DEFAULT_STYLE)
                 lyrics_tb = gr.Textbox(label="Lyrics", lines=8, value=DEFAULT_LYRICS)
@@ -468,7 +473,7 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
                 abc_ov = gr.Textbox(label="ABC Override (Opsional)", lines=3)
                 max_dur = gr.Slider(label="Max Duration (s)", minimum=30, maximum=300, step=10, value=90)
                 steps = gr.Slider(label="Steps", minimum=12, maximum=50, step=1, value=32)
-                cfg = gr.Slider(label="CFG Scale", minimum=1.0, maximum=2.5, step=0.1, value=1.3)
+                cfg = gr.Slider(label="CFG Scale", minimum=1.0, maximum=2.5, step=0.1, value=1.0)
                 temp = gr.Slider(label="Temperature", minimum=0.4, maximum=1.3, step=0.05, value=0.85)
                 with gr.Row():
                     seed = gr.Number(label="Seed", value=77, precision=0)
