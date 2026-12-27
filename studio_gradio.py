@@ -167,6 +167,26 @@ def _build_pipe_kwargs(
     return {k: v for k, v in candidates.items() if k in allowed}
 
 
+def _make_mp3_preview(audio_path: str | None) -> str | None:
+    """Create a lightweight 192k MP3 preview for fast Gradio browser playback."""
+    if not audio_path or not os.path.exists(audio_path):
+        return audio_path
+    if audio_path.lower().endswith(".mp3"):
+        return audio_path
+
+    mp3_path = os.path.splitext(audio_path)[0] + "_preview.mp3"
+    try:
+        res = subprocess.run(
+            ["ffmpeg", "-y", "-i", audio_path, "-vn", "-b:a", "192k", mp3_path],
+            capture_output=True,
+        )
+        if res.returncode == 0 and os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 0:
+            return mp3_path
+    except OSError:
+        pass
+    return audio_path
+
+
 def generate_song(
     audio_path,
     lora1_choice,
@@ -263,15 +283,29 @@ def generate_song(
             cfg_scale=cfg_scale,
             temperature=temperature,
         )
-        logs.append(f"⚙️ Pipe kwargs terkirim: {sorted(pipe_kwargs.keys())}")
         if hasattr(pipe, "generation_config") and pipe.generation_config is not None:
             gen_cfg = pipe.generation_config
-            cfg_keys = list(vars(gen_cfg).keys()) if hasattr(gen_cfg, "__dict__") else [a for a in dir(gen_cfg) if not a.startswith("_")]
-            logs.append(f"⚙️ generation_config fields: {cfg_keys[:15]}")
+            if hasattr(gen_cfg, "ode_steps"):
+                gen_cfg.ode_steps = int(steps)
+            sem = getattr(gen_cfg, "semantic", None)
+            if sem is not None:
+                if hasattr(sem, "temperature"):
+                    sem.temperature = float(temperature)
+                if hasattr(sem, "max_duration"):
+                    sem.max_duration = int(max_duration)
+                elif hasattr(sem, "duration"):
+                    sem.duration = int(max_duration)
+                elif hasattr(sem, "max_new_tokens"):
+                    sem.max_new_tokens = int(max_duration) * 25
+                elif hasattr(sem, "max_tokens"):
+                    sem.max_tokens = int(max_duration) * 25
+                sem_keys = list(vars(sem).keys()) if hasattr(sem, "__dict__") else [a for a in dir(sem) if not a.startswith("_")]
+                logs.append(f"⚙️ semantic fields: {sem_keys[:15]}")
+        logs.append(f"⚙️ Pipe kwargs terkirim: {sorted(pipe_kwargs.keys())}")
         song = pipe(**pipe_kwargs)
     except Exception as e:
         logs.append(f"❌ Inferensi gagal: {e}")
-        yield None, abc_text, "\n".join(logs)
+        yield None, None, abc_text, "\n".join(logs)
         return
     finally:
         restore_lora_patches(list(reversed(patches)))
@@ -282,16 +316,22 @@ def generate_song(
     if hasattr(song, "save_artifacts"):
         song.save_artifacts(run_dir)
 
-    out_audio = None
-    for ext in ("wav", "mp3", "flac"):
+    lossless_audio = None
+    for ext in ("flac", "wav", "mp3"):
         matches = glob.glob(os.path.join(run_dir, "**", f"*.{ext}"), recursive=True)
         if matches:
-            out_audio = matches[0]
+            lossless_audio = matches[0]
             break
 
-    if out_audio and os.path.exists(out_audio):
-        size_mb = os.path.getsize(out_audio) / (1024 * 1024)
-        logs.append(f"🎵 Audio tersimpan: {os.path.basename(out_audio)} ({size_mb:.2f} MB)")
+    player_audio = None
+    if lossless_audio and os.path.exists(lossless_audio):
+        size_mb = os.path.getsize(lossless_audio) / (1024 * 1024)
+        logs.append(f"🎵 Audio lossless: {os.path.basename(lossless_audio)} ({size_mb:.2f} MB)")
+        progress(0.92, desc="Membuat preview MP3 untuk player...")
+        player_audio = _make_mp3_preview(lossless_audio)
+        if player_audio and player_audio != lossless_audio:
+            p_mb = os.path.getsize(player_audio) / (1024 * 1024)
+            logs.append(f"🎧 Preview player: {os.path.basename(player_audio)} ({p_mb:.2f} MB)")
     else:
         found_files = os.listdir(run_dir) if os.path.exists(run_dir) else []
         logs.append(f"⚠️ File audio tidak ditemukan di {run_dir}. Isi folder: {found_files}")
@@ -302,12 +342,13 @@ def generate_song(
             abc_text = f.read()
 
     progress(1.0, desc="Selesai!")
-    yield out_audio, abc_text, "\n".join(logs)
+    yield player_audio, lossless_audio, abc_text, "\n".join(logs)
 
 
-def run_stem_split(audio_path, stem_engine, current_log="", progress=gr.Progress(track_tqdm=True)):
+def run_stem_split(lossless_path, preview_path, stem_engine, current_log="", progress=gr.Progress(track_tqdm=True)):
     """Optional post-generation stem splitting triggered separately from the UI."""
     logs = [current_log] if current_log else []
+    audio_path = lossless_path if (lossless_path and os.path.exists(lossless_path)) else preview_path
     if not audio_path or not os.path.exists(audio_path):
         logs.append("⚠️ Generate lagu terlebih dahulu sebelum memisahkan stem.")
         return [], None, "\n".join(logs)
@@ -323,6 +364,17 @@ def run_stem_split(audio_path, stem_engine, current_log="", progress=gr.Progress
 
     progress(1.0, desc="Stem siap!")
     return stems, stem_zip, "\n".join(logs)
+
+
+def _on_audio_uploaded(audio_path):
+    if audio_path and os.path.exists(audio_path):
+        size_mb = os.path.getsize(audio_path) / (1024 * 1024)
+        return f"✅ Audio referensi siap: `{os.path.basename(audio_path)}` ({size_mb:.2f} MB)"
+    return "ℹ️ Belum ada audio referensi (opsional)."
+
+
+def _on_audio_cleared():
+    return "ℹ️ Audio referensi dihapus."
 
 
 def find_free_port(start: int = 7860, end: int = 7900):
@@ -360,6 +412,7 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
         with gr.Row():
             with gr.Column():
                 audio_in = gr.Audio(label="Audio Referensi (Opsional untuk Cover)", type="filepath")
+                audio_status = gr.Markdown("ℹ️ Belum ada audio referensi (opsional).")
                 with gr.Row():
                     lora1_dd = gr.Dropdown(label="LoRA 1 (Music / Genre)", choices=lora1_choices, value="lora_metal")
                     lora1_sl = gr.Slider(label="LoRA 1 Strength", minimum=0.0, maximum=1.5, step=0.05, value=1.0)
@@ -381,7 +434,8 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
                     low_vram = gr.Checkbox(label="Low VRAM", value=True)
                 btn = gr.Button("🚀 Generate Song (Native Python)", variant="primary")
 
-        audio_out = gr.Audio(label="Hasil Audio (1 File Utuh)", type="filepath")
+        audio_out = gr.Audio(label="Player Audio (Preview MP3 Ringan)", type="filepath")
+        audio_dl = gr.File(label="Download Audio Lossless (FLAC)")
         abc_out = gr.Textbox(label="ABC Output", lines=5)
         log_out = gr.Textbox(label="Status / Log", lines=8)
 
@@ -395,6 +449,9 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
             stem_btn = gr.Button("🎛️ Split Stems (Hingga 6 Stem)")
         stems_out = gr.File(label="Stem Files", file_count="multiple")
         zip_out = gr.File(label="Paket ZIP Stems")
+
+        audio_in.upload(_on_audio_uploaded, inputs=[audio_in], outputs=[audio_status])
+        audio_in.clear(_on_audio_cleared, outputs=[audio_status])
 
         btn.click(
             generate_song,
@@ -416,12 +473,12 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
                 rand_seed,
                 low_vram,
             ],
-            outputs=[audio_out, abc_out, log_out],
+            outputs=[audio_out, audio_dl, abc_out, log_out],
         )
 
         stem_btn.click(
             run_stem_split,
-            inputs=[audio_out, stem_dd, log_out],
+            inputs=[audio_dl, audio_out, stem_dd, log_out],
             outputs=[stems_out, zip_out, log_out],
         )
 
