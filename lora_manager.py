@@ -130,6 +130,25 @@ def _find_target_module(base_key: str, modules: dict[str, object], lookup: dict[
     return candidates[0] if len(candidates) == 1 else None
 
 
+def _resolve_split_targets(base_key: str, modules: dict[str, object], lookup: dict[str, object]):
+    """Resolve fused ComfyUI keys (qkv_proj, gate_up_proj) to split PyTorch submodules."""
+    norm = _normalize_lora_key(base_key)
+    for fused_suffix, split_suffixes in (
+        ("qkv_proj", ("q_proj", "k_proj", "v_proj")),
+        ("gate_up_proj", ("gate_proj", "up_proj")),
+    ):
+        if norm.endswith(f".{fused_suffix}") or norm.endswith(f"_{fused_suffix}"):
+            prefix = norm[: -len(fused_suffix)]
+            targets = []
+            for s in split_suffixes:
+                t = _find_target_module(prefix + s, modules, lookup)
+                if t is None or not hasattr(t, "weight") or t.weight is None:
+                    return None
+                targets.append(t)
+            return targets
+    return None
+
+
 def apply_lora_to_pipeline(pipe, lora_path: str, strength: float = 1.0) -> tuple[list[tuple[object, object]], dict]:
     """Patch matching PyTorch Linear/Conv modules in pipe with a LoRA safetensors file."""
     import torch
@@ -170,7 +189,8 @@ def apply_lora_to_pipeline(pipe, lora_path: str, strength: float = 1.0) -> tuple
                 continue
 
             mod = _find_target_module(base_key, modules, lookup)
-            if mod is None or not hasattr(mod, "weight") or mod.weight is None:
+            split_mods = None if mod is not None else _resolve_split_targets(base_key, modules, lookup)
+            if mod is None and split_mods is None:
                 skipped += 1
                 continue
 
@@ -180,9 +200,9 @@ def apply_lora_to_pipeline(pipe, lora_path: str, strength: float = 1.0) -> tuple
             alpha = pair.get("alpha", float(rank))
             scale = (alpha / max(1, rank)) * float(strength)
 
-            w = mod.weight.data
-            down_t = down.to(device=w.device, dtype=torch.float32)
-            up_t = up.to(device=w.device, dtype=torch.float32)
+            ref_w = mod.weight.data if mod is not None else split_mods[0].weight.data
+            down_t = down.to(device=ref_w.device, dtype=torch.float32)
+            up_t = up.to(device=ref_w.device, dtype=torch.float32)
 
             if down_t.ndim == 2 and up_t.ndim == 2:
                 delta = (up_t @ down_t) * scale
@@ -191,14 +211,29 @@ def apply_lora_to_pipeline(pipe, lora_path: str, strength: float = 1.0) -> tuple
             else:
                 delta = torch.matmul(up_t.reshape(up_t.shape[0], -1), down_t.reshape(down_t.shape[0], -1)) * scale
 
-            if delta.shape != w.shape:
-                skipped += 1
-                continue
-
-            delta_cast = delta.to(dtype=w.dtype)
-            w.add_(delta_cast)
-            patches.append((mod, delta_cast))
-            matched += 1
+            if mod is not None:
+                w = mod.weight.data
+                if delta.shape != w.shape:
+                    skipped += 1
+                    continue
+                delta_cast = delta.to(dtype=w.dtype)
+                w.add_(delta_cast)
+                patches.append((mod, delta_cast))
+                matched += 1
+            else:
+                total_out = sum(m.weight.data.shape[0] for m in split_mods)
+                if delta.shape[0] != total_out or any(delta.shape[1:] != m.weight.data.shape[1:] for m in split_mods):
+                    skipped += 1
+                    continue
+                offset = 0
+                for sub_mod in split_mods:
+                    w = sub_mod.weight.data
+                    out_dim = w.shape[0]
+                    sub_delta = delta[offset : offset + out_dim].to(device=w.device, dtype=w.dtype)
+                    w.add_(sub_delta)
+                    patches.append((sub_mod, sub_delta))
+                    offset += out_dim
+                matched += 1
 
     debug_sample = ""
     if matched == 0:
