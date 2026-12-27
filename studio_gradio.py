@@ -228,6 +228,10 @@ def generate_song(
     progress(0.25, desc="Memuat YuE2Pipeline (native Python)...")
     pipe = _get_yue2(low_vram=bool(low_vram))
 
+    if selected_loras and getattr(pipe, "_model", None) is None and hasattr(pipe, "_load_model"):
+        progress(0.28, desc="Memuat bobot model YuE2 untuk LoRA...")
+        pipe._load_model()
+
     patches = []
     for slot_label, lora_path, strength in selected_loras:
         progress(0.32, desc=f"Memasang {slot_label}: {os.path.basename(lora_path)}...")
@@ -259,6 +263,11 @@ def generate_song(
             cfg_scale=cfg_scale,
             temperature=temperature,
         )
+        logs.append(f"⚙️ Pipe kwargs terkirim: {sorted(pipe_kwargs.keys())}")
+        if hasattr(pipe, "generation_config") and pipe.generation_config is not None:
+            gen_cfg = pipe.generation_config
+            cfg_keys = list(vars(gen_cfg).keys()) if hasattr(gen_cfg, "__dict__") else [a for a in dir(gen_cfg) if not a.startswith("_")]
+            logs.append(f"⚙️ generation_config fields: {cfg_keys[:15]}")
         song = pipe(**pipe_kwargs)
     except Exception as e:
         logs.append(f"❌ Inferensi gagal: {e}")
@@ -279,6 +288,13 @@ def generate_song(
         if matches:
             out_audio = matches[0]
             break
+
+    if out_audio and os.path.exists(out_audio):
+        size_mb = os.path.getsize(out_audio) / (1024 * 1024)
+        logs.append(f"🎵 Audio tersimpan: {os.path.basename(out_audio)} ({size_mb:.2f} MB)")
+    else:
+        found_files = os.listdir(run_dir) if os.path.exists(run_dir) else []
+        logs.append(f"⚠️ File audio tidak ditemukan di {run_dir}. Isi folder: {found_files}")
 
     score_path = os.path.join(run_dir, "score.abc")
     if os.path.exists(score_path):
@@ -414,4 +430,5 @@ def launch_ui(share: bool = True, prevent_thread_lock: bool = False):
         server_name="0.0.0.0",
         server_port=find_free_port(),
         prevent_thread_lock=prevent_thread_lock,
+        allowed_paths=[OUTPUT_DIR, STEM_DIR, MODELS_DIR],
     )
