@@ -25,7 +25,7 @@ DEFAULT_ASSETS = {
     },
     "lora_metal": {
         "repo_id": "ntc-ai/yue2-particle-sliders",
-        "filename": "yue2-distilled-sliders-v2/metal_v2_distilled_rank8_comfyui.safetensors",
+        "filename": "metal_v2_distilled_rank8_comfyui.safetensors",
         "type": "file",
         "subdir": "loras",
     },
@@ -152,8 +152,16 @@ def download_bundle(
         try:
             files = api.list_repo_files(repo_id=spec["repo_id"])
             if filename not in files:
-                stem = filename.replace(".safetensors", "").replace(".whl", "")
-                cand = next((f for f in files if stem in f), None)
+                base_name = os.path.basename(filename)
+                stem = base_name.replace(".safetensors", "").replace(".whl", "")
+                cand = next((f for f in files if os.path.basename(f) == base_name), None)
+                if not cand:
+                    cand = next((f for f in files if stem in f), None)
+                if not cand and "metal" in stem:
+                    cand = next(
+                        (f for f in files if "metal" in f.lower() and "distilled" in f.lower() and f.endswith(".safetensors")),
+                        None,
+                    )
                 if cand:
                     filename = cand
         except Exception:
