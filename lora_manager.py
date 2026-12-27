@@ -67,11 +67,16 @@ def _collect_torch_modules(root_obj) -> dict[str, object]:
                 _visit(v, f"{prefix}.{i}".strip(".") if prefix else str(i), depth + 1)
             return
 
-        if hasattr(obj, "__dict__"):
-            for attr, val in vars(obj).items():
-                if attr.startswith("__"):
-                    continue
-                _visit(val, f"{prefix}.{attr}".strip(".") if prefix else attr, depth + 1)
+        for attr in dir(obj):
+            if attr.startswith("__"):
+                continue
+            try:
+                val = getattr(obj, attr)
+            except Exception:
+                continue
+            if callable(val) and not isinstance(val, nn.Module):
+                continue
+            _visit(val, f"{prefix}.{attr}".strip(".") if prefix else attr, depth + 1)
 
     _visit(root_obj)
     return modules

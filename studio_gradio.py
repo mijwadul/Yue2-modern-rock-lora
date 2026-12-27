@@ -79,6 +79,11 @@ def _get_yue2(low_vram: bool = False):
         pass
 
     _YUE2_PIPE = YuE2Pipeline.from_pretrained(src, **kwargs)
+    if hasattr(_YUE2_PIPE, "__enter__"):
+        try:
+            _YUE2_PIPE.__enter__()
+        except Exception:
+            pass
     _YUE2_LOW_VRAM = low_vram
     return _YUE2_PIPE
 
@@ -119,13 +124,17 @@ def _build_pipe_kwargs(
     # YuE2Pipeline.__call__ often forwards **kwargs into SongRequest(**kwargs)
     song_req_params = None
     try:
-        import yue2
+        import sys
+        import yue2  # noqa: F401
 
-        if hasattr(yue2, "SongRequest"):
-            sr_sig = inspect.signature(yue2.SongRequest.__init__)
-            sr_params = sr_sig.parameters
-            if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sr_params.values()):
-                song_req_params = set(sr_params.keys()) - {"self"}
+        for mod_name, mod in list(sys.modules.items()):
+            if mod_name.startswith("yue2") and mod is not None and hasattr(mod, "SongRequest"):
+                sr_cls = getattr(mod, "SongRequest")
+                sr_sig = inspect.signature(sr_cls.__init__)
+                sr_params = sr_sig.parameters
+                if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sr_params.values()):
+                    song_req_params = set(sr_params.keys()) - {"self"}
+                break
     except Exception:
         pass
 

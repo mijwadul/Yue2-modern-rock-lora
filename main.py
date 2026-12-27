@@ -110,6 +110,22 @@ def main() -> None:
             if probe.returncode != 0:
                 subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "torchvision"], check=False)
 
+            # Ensure torchaudio matches installed torch (e.g. torch 2.10.0+cu128) so SheetSage2 can load
+            probe_ta = subprocess.run([sys.executable, "-c", "import torchaudio"], capture_output=True)
+            if probe_ta.returncode != 0:
+                ver_res = subprocess.run(
+                    [sys.executable, "-c", "import torch; print(torch.__version__)"],
+                    capture_output=True,
+                    text=True,
+                )
+                torch_ver = ver_res.stdout.strip()
+                base_ver = torch_ver.split("+")[0] if torch_ver else "2.10.0"
+                cmd_ta = [sys.executable, "-m", "pip", "install", "-q", f"torchaudio=={base_ver}"]
+                if "+cu" in torch_ver:
+                    cuda_tag = torch_ver.split("+")[1]
+                    cmd_ta.extend(["--index-url", f"https://download.pytorch.org/whl/{cuda_tag}"])
+                subprocess.run(cmd_ta, check=False)
+
         elif label == "Download YuE2 & LoRA":
             import downloader
 
