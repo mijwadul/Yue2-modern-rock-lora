@@ -74,6 +74,8 @@ def _normalize_lora_key(raw_base: str) -> str:
     cleaned = raw_base
     for prefix in (
         "base_model.model.",
+        "text_encoders.",
+        "text_encoder.",
         "diffusion_model.",
         "model.",
         "transformer.",

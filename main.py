@@ -62,10 +62,10 @@ def run_lora_audit(lora_dir: str) -> list[str]:
 
 
 def main() -> None:
-    import downloader
+    default_models_dir = "/content/models" if os.path.exists("/content") else os.path.abspath("./models")
 
     parser = argparse.ArgumentParser(description="YuE2 Studio Native Python Runner")
-    parser.add_argument("--models-dir", default=downloader.DEFAULT_MODELS_DIR)
+    parser.add_argument("--models-dir", default=default_models_dir)
     parser.add_argument(
         "--assets",
         nargs="*",
@@ -107,6 +107,8 @@ def main() -> None:
             )
 
         elif label == "Download YuE2 & LoRA":
+            import downloader
+
             download_keys = [k for k in args.assets if k != "yue2_wheel"]
             if download_keys:
                 downloader.download_bundle(
