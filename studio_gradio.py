@@ -200,11 +200,17 @@ def generate_song(
         progress(0.08, desc="Transkripsi audio referensi dengan SheetSage2...")
         try:
             ss_model = _get_sheetsage()
-            ss_out = ss_model.transcribe(audio_path, output_dir=os.path.join(run_dir, "sheetsage"))
+            ss_dir = os.path.join(run_dir, "sheetsage")
+            ss_out = ss_model.transcribe(audio_path, output_dir=ss_dir)
             if isinstance(ss_out, dict):
                 abc_text = (ss_out.get("abc") or "").strip()
             elif isinstance(ss_out, str):
                 abc_text = ss_out.strip()
+            if not abc_text:
+                ss_abc_file = os.path.join(ss_dir, "score.abc")
+                if os.path.exists(ss_abc_file):
+                    with open(ss_abc_file, "r", encoding="utf-8", errors="replace") as f:
+                        abc_text = f.read().strip()
             logs.append(f"✅ SheetSage2 ABC extracted ({len(abc_text)} chars)")
         except Exception as e:
             logs.append(f"⚠️ SheetSage2 gagal ({e}), lanjut tanpa ABC referensi.")
