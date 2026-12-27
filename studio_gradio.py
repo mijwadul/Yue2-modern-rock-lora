@@ -115,6 +115,19 @@ def _build_pipe_kwargs(
     params = sig.parameters
     accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
+    # YuE2Pipeline.__call__ often forwards **kwargs into SongRequest(**kwargs)
+    song_req_params = None
+    try:
+        import yue2
+
+        if hasattr(yue2, "SongRequest"):
+            sr_sig = inspect.signature(yue2.SongRequest.__init__)
+            sr_params = sr_sig.parameters
+            if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sr_params.values()):
+                song_req_params = set(sr_params.keys()) - {"self"}
+    except Exception:
+        pass
+
     candidates = {
         "style": style,
         "lyrics": lyrics,
@@ -131,15 +144,17 @@ def _build_pipe_kwargs(
         (("cfg_scale", "guidance_scale", "cfg"), float(cfg_scale)),
         (("steps", "num_inference_steps"), int(steps)),
     ]
+    allowed = song_req_params if song_req_params is not None else (None if accepts_varkw else set(params.keys()))
+
     for keys, val in alias_groups:
         for k in keys:
-            if k in params or accepts_varkw:
+            if allowed is None or k in allowed:
                 candidates[k] = val
                 break
 
-    if accepts_varkw:
+    if allowed is None:
         return candidates
-    return {k: v for k, v in candidates.items() if k in params}
+    return {k: v for k, v in candidates.items() if k in allowed}
 
 
 def generate_and_split(
@@ -207,6 +222,8 @@ def generate_and_split(
             f"{slot_label}: {os.path.basename(lora_path)} (strength={strength}, "
             f"matched={lora_info['matched']}/{lora_info['total_pairs']}, skipped={lora_info['skipped']})"
         )
+        if lora_info["matched"] == 0 and lora_info.get("debug_sample"):
+            logs.append(f"  ℹ️ Debug LoRA: {lora_info['debug_sample']}")
 
     progress(0.4, desc="Menjalankan inferensi YuE2 native...")
     t0 = time.time()

@@ -105,6 +105,10 @@ def main() -> None:
                 hf_token=args.hf_token or None,
                 quiet=args.quiet_pip,
             )
+            # Ensure broken torchvision (e.g. cu130 mismatch with torch 2.10.0) doesn't break transformers PreTrainedModel
+            probe = subprocess.run([sys.executable, "-c", "import torchvision"], capture_output=True)
+            if probe.returncode != 0:
+                subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "torchvision"], check=False)
 
         elif label == "Download YuE2 & LoRA":
             import downloader

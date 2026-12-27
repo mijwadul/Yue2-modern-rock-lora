@@ -41,7 +41,9 @@ def _collect_torch_modules(root_obj) -> dict[str, object]:
     modules = {}
     visited = set()
 
-    def _visit(obj, prefix: str = ""):
+    def _visit(obj, prefix: str = "", depth: int = 0):
+        if depth > 4:
+            return
         obj_id = id(obj)
         if obj_id in visited:
             return
@@ -54,16 +56,22 @@ def _collect_torch_modules(root_obj) -> dict[str, object]:
                     modules[full_name] = mod
             return
 
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if isinstance(k, str):
+                    _visit(v, f"{prefix}.{k}".strip(".") if prefix else k, depth + 1)
+            return
+
+        if isinstance(obj, (list, tuple)):
+            for i, v in enumerate(obj):
+                _visit(v, f"{prefix}.{i}".strip(".") if prefix else str(i), depth + 1)
+            return
+
         if hasattr(obj, "__dict__"):
             for attr, val in vars(obj).items():
-                if attr.startswith("_"):
+                if attr.startswith("__"):
                     continue
-                if isinstance(val, nn.Module):
-                    _visit(val, f"{prefix}.{attr}".strip(".") if prefix else attr)
-                elif isinstance(val, dict):
-                    for k, v in val.items():
-                        if isinstance(v, nn.Module):
-                            _visit(v, f"{prefix}.{attr}.{k}".strip(".") if prefix else f"{attr}.{k}")
+                _visit(val, f"{prefix}.{attr}".strip(".") if prefix else attr, depth + 1)
 
     _visit(root_obj)
     return modules
@@ -187,7 +195,13 @@ def apply_lora_to_pipeline(pipe, lora_path: str, strength: float = 1.0) -> tuple
             patches.append((mod, delta_cast))
             matched += 1
 
-    return patches, {"matched": matched, "skipped": skipped, "total_pairs": len(pairs)}
+    debug_sample = ""
+    if matched == 0:
+        lora_sample = [_normalize_lora_key(k) for k in list(pairs.keys())[:3]]
+        mod_sample = list(modules.keys())[:5]
+        debug_sample = f"modules={len(modules)} sample_mods={mod_sample} sample_lora={lora_sample}"
+
+    return patches, {"matched": matched, "skipped": skipped, "total_pairs": len(pairs), "debug_sample": debug_sample}
 
 
 def restore_lora_patches(patches: list[tuple[object, object]]) -> None:
